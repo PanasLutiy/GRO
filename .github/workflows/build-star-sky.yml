@@ -1,0 +1,181 @@
+name: Build Star Sky APK
+
+on:
+  push:
+    branches: [ main, master ]
+    paths:
+      - 'star-sky.html'
+      - '.github/workflows/build-star-sky.yml'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Create Android project
+        run: |
+          set -e
+          mkdir -p starsky-app/app/src/main/java/com/growapp/starsky
+          mkdir -p starsky-app/app/src/main/assets
+          mkdir -p starsky-app/app/src/main/res/values
+          mkdir -p starsky-app/app/src/main/res/mipmap-anydpi-v26
+
+          cp star-sky.html starsky-app/app/src/main/assets/index.html
+
+          cat > starsky-app/build.gradle << 'GRADLEEOF'
+          plugins { id 'com.android.application' version '8.3.0' apply false }
+          GRADLEEOF
+
+          cat > starsky-app/settings.gradle << 'SETTINGSEOF'
+          pluginManagement { repositories { google(); mavenCentral() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          SETTINGSEOF
+
+          cat > starsky-app/app/build.gradle << 'APPGRADLEEOF'
+          plugins { id 'com.android.application' }
+          android {
+              namespace 'com.growapp.starsky'
+              compileSdk 34
+              defaultConfig {
+                  applicationId "com.growapp.starsky"
+                  minSdk 23
+                  targetSdk 34
+                  versionCode 1
+                  versionName "1.0"
+              }
+              buildTypes { release { minifyEnabled false } }
+          }
+          APPGRADLEEOF
+
+          cat > starsky-app/app/src/main/AndroidManifest.xml << 'MANIFESTEOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.CAMERA"/>
+              <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
+              <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
+              <uses-feature android:name="android.hardware.camera" android:required="false"/>
+              <uses-feature android:name="android.hardware.sensor.compass" android:required="false"/>
+              <uses-feature android:name="android.hardware.location.gps" android:required="false"/>
+              <application android:label="@string/app_name" android:theme="@android:style/Theme.NoTitleBar.Fullscreen" android:allowBackup="true">
+                  <activity android:name=".MainActivity" android:exported="true" android:screenOrientation="portrait" android:configChanges="orientation|screenSize|keyboardHidden">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          MANIFESTEOF
+
+          cat > starsky-app/app/src/main/java/com/growapp/starsky/MainActivity.java << 'JAVAEOF'
+          package com.growapp.starsky;
+
+          import android.Manifest;
+          import android.app.Activity;
+          import android.content.pm.PackageManager;
+          import android.os.Bundle;
+          import android.view.WindowManager;
+          import android.webkit.GeolocationPermissions;
+          import android.webkit.PermissionRequest;
+          import android.webkit.WebChromeClient;
+          import android.webkit.WebSettings;
+          import android.webkit.WebView;
+          import androidx.core.app.ActivityCompat;
+
+          public class MainActivity extends Activity {
+              private WebView webView;
+              private static final int PERM_REQUEST_CODE = 1001;
+
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+
+                  webView = new WebView(this);
+                  WebSettings settings = webView.getSettings();
+                  settings.setJavaScriptEnabled(true);
+                  settings.setDomStorageEnabled(true);
+                  settings.setMediaPlaybackRequiresUserGesture(false);
+                  settings.setGeolocationEnabled(true);
+
+                  webView.setWebChromeClient(new WebChromeClient() {
+                      @Override
+                      public void onPermissionRequest(final PermissionRequest request) {
+                          runOnUiThread(() -> request.grant(request.getResources()));
+                      }
+
+                      @Override
+                      public void onGeolocationPermissionsShowPrompt(String origin, GeolocationPermissions.Callback callback) {
+                          callback.invoke(origin, true, false);
+                      }
+                  });
+
+                  setContentView(webView);
+                  requestRuntimePermissions();
+                  webView.loadUrl("file:///android_asset/index.html");
+              }
+
+              private void requestRuntimePermissions() {
+                  String[] perms = {
+                          Manifest.permission.CAMERA,
+                          Manifest.permission.ACCESS_FINE_LOCATION,
+                          Manifest.permission.ACCESS_COARSE_LOCATION
+                  };
+                  boolean needsRequest = false;
+                  for (String p : perms) {
+                      if (ActivityCompat.checkSelfPermission(this, p) != PackageManager.PERMISSION_GRANTED) {
+                          needsRequest = true;
+                          break;
+                      }
+                  }
+                  if (needsRequest) {
+                      ActivityCompat.requestPermissions(this, perms, PERM_REQUEST_CODE);
+                  }
+              }
+
+              @Override
+              protected void onDestroy() {
+                  if (webView != null) webView.destroy();
+                  super.onDestroy();
+              }
+          }
+          JAVAEOF
+
+          cat > starsky-app/app/src/main/res/values/strings.xml << 'STRINGSEOF'
+          <resources>
+              <string name="app_name">Звёздное небо</string>
+          </resources>
+          STRINGSEOF
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.4
+          build-root-directory: starsky-app
+
+      - name: Add AndroidX dependency
+        working-directory: starsky-app
+        run: |
+          sed -i "s#plugins { id 'com.android.application' }#plugins { id 'com.android.application' }\ndependencies { implementation 'androidx.core:core:1.13.1' }#" app/build.gradle
+
+      - name: Build APK
+        working-directory: starsky-app
+        run: gradle assembleDebug --no-daemon
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: star-sky-apk
+          path: starsky-app/app/build/outputs/apk/debug/app-debug.apk
